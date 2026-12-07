@@ -70,36 +70,224 @@
     </section>
 
     <section class="tech-card card-pad">
-      <h2>Code along: choose a route from the location type</h2>
-      <p>Create <code>src/bin/lesson_06.rs</code> in Zed's file tree and paste this complete program. It uses only the standard library, so we can practice the route decision without adding an HTTP dependency yet.</p>
-      <pre><code>enum LocationQuery {
-    CityState { city: String, state: String },
-    Coordinates { latitude: f64, longitude: f64 },
+      <h2>Code along: route a place name or coordinates to a request URL</h2>
+      <p>We keep growing the same crate structure from Lessons 1 to 5. In this step, we add <code>src/weather_service.rs</code> to handle geocoding and endpoint selection, simplify <code>src/worker.rs</code> to call it, and test both routes in <code>src/main.rs</code> with plain <code>cargo run</code> — still using only the standard library.</p>
+      <p>First, create <code>src/weather_service.rs</code> and save it:</p>
+      <pre><code>use crate::models::{LocationQuery, WeatherQueryRequest, WeatherQueryResult};
+
+pub struct ResolvedLocation {
+    pub label: String,
+    pub latitude: f64,
+    pub longitude: f64,
 }
 
-fn describe_route(query: LocationQuery) -&gt; String {
+fn geocode_city(city: &amp;str, state: &amp;str) -&gt; Result&lt;ResolvedLocation, String&gt; {
+    match (
+        city.trim().to_lowercase().as_str(),
+        state.trim().to_lowercase().as_str(),
+    ) {
+        ("lagos", "lagos") =&gt; Ok(ResolvedLocation {
+            label: String::from("Lagos, Lagos"),
+            latitude: 6.52,
+            longitude: 3.38,
+        }),
+        ("abuja", "fct") =&gt; Ok(ResolvedLocation {
+            label: String::from("Abuja, FCT"),
+            latitude: 9.07,
+            longitude: 7.40,
+        }),
+        ("austin", "texas") =&gt; Ok(ResolvedLocation {
+            label: String::from("Austin, Texas"),
+            latitude: 30.27,
+            longitude: -97.74,
+        }),
+        _ =&gt; Err(format!("Could not geocode '{city}, {state}'")),
+    }
+}
+
+pub fn resolve_location(query: &amp;LocationQuery) -&gt; Result&lt;ResolvedLocation, String&gt; {
     match query {
-        LocationQuery::CityState { city, state } =&gt; {
-            format!("Geocode {city}, {state} before requesting weather")
-        }
+        LocationQuery::CityState { city, state } =&gt; geocode_city(city, state),
         LocationQuery::Coordinates {
             latitude,
             longitude,
-        } =&gt; {
-            format!("Request weather at ({latitude}, {longitude})")
+        } =&gt; Ok(ResolvedLocation {
+            label: format!("{latitude:.2}, {longitude:.2}"),
+            latitude: *latitude,
+            longitude: *longitude,
+        }),
+    }
+}
+
+pub fn build_request_url(
+    location: &amp;ResolvedLocation,
+    start_date: &amp;str,
+    end_date: &amp;str,
+    today: &amp;str,
+) -&gt; String {
+    let base_url = if end_date &lt; today {
+        "https://archive-api.open-meteo.com/v1/archive"
+    } else {
+        "https://api.open-meteo.com/v1/forecast"
+    };
+
+    format!(
+        "{base_url}?latitude={:.2}&amp;longitude={:.2}&amp;start_date={start_date}&amp;end_date={end_date}",
+        location.latitude, location.longitude
+    )
+}
+
+pub fn fetch_weather(request: WeatherQueryRequest) -&gt; Result&lt;WeatherQueryResult, String&gt; {
+    if request.start_date &gt; request.end_date {
+        return Err(String::from("Start date must be on or before end date"));
+    }
+
+    let resolved = resolve_location(&amp;request.location)?;
+    let url = build_request_url(
+        &amp;resolved,
+        &amp;request.start_date,
+        &amp;request.end_date,
+        "2026-10-21",
+    );
+
+    println!("Prepared request URL: {url}");
+
+    Ok(WeatherQueryResult {
+        location: format!(
+            "{} ({} to {})",
+            resolved.label, request.start_date, request.end_date
+        ),
+        temperature_c: Some(29.4),
+    })
+}</code></pre>
+      <p>Next, replace <code>src/worker.rs</code> so the background thread simply calls <code>weather_service::fetch_weather</code> and forwards either <code>Success</code> or <code>Failure</code>:</p>
+      <pre><code>use std::sync::mpsc::{self, Receiver};
+use std::thread;
+
+use crate::models::{WeatherQueryRequest, WeatherQueryResult};
+use crate::weather_service;
+
+#[derive(Debug)]
+pub enum WorkerMessage {
+    Success(WeatherQueryResult),
+    Failure(String),
+}
+
+pub fn start_fetch(request: WeatherQueryRequest) -&gt; Receiver&lt;WorkerMessage&gt; {
+    let (sender, receiver) = mpsc::channel();
+
+    thread::spawn(move || {
+        let message = match weather_service::fetch_weather(request) {
+            Ok(result) =&gt; WorkerMessage::Success(result),
+            Err(error) =&gt; WorkerMessage::Failure(error),
+        };
+
+        let _ = sender.send(message);
+    });
+
+    receiver
+}</code></pre>
+      <p>Finally, replace <code>src/main.rs</code> so we run both routes — coordinates with forecast dates and a city/state lookup with past archive dates:</p>
+      <pre><code>mod app_state;
+mod input;
+mod models;
+mod weather_service;
+mod worker;
+
+use app_state::AppState;
+use models::{LocationQuery, WeatherQueryRequest};
+use worker::WorkerMessage;
+
+fn run_lookup(state: &amp;mut AppState, request: WeatherQueryRequest) {
+    state.request = Some(request);
+
+    if let Some(request) = state.request.take() {
+        state.loading = true;
+        state.status = String::from("Fetching weather in background...");
+        state.worker_rx = Some(worker::start_fetch(request));
+    }
+
+    if let Some(receiver) = state.worker_rx.take() {
+        state.loading = false;
+        match receiver.recv() {
+            Ok(WorkerMessage::Success(result)) =&gt; {
+                state.latest_result = Some(result);
+                state.status = String::from("Weather loaded");
+            }
+            Ok(WorkerMessage::Failure(error)) =&gt; {
+                state.latest_result = None;
+                state.status = error;
+            }
+            Err(error) =&gt; {
+                state.latest_result = None;
+                state.status = format!("Worker channel closed: {error}");
+            }
         }
     }
 }
 
 fn main() {
-    let query = LocationQuery::Coordinates {
-        latitude: 6.52,
-        longitude: 3.38,
-    };
+    let mut state = AppState::new();
 
-    println!("{}", describe_route(query));
+    // Route 1: Coordinates + forecast dates
+    let latitude = input::parse_latitude("6.52");
+    let longitude = input::parse_longitude("3.38");
+
+    match (latitude, longitude) {
+        (Ok(latitude), Ok(longitude)) =&gt; {
+            run_lookup(
+                &amp;mut state,
+                WeatherQueryRequest {
+                    location: LocationQuery::Coordinates {
+                        latitude,
+                        longitude,
+                    },
+                    start_date: String::from("2026-10-21"),
+                    end_date: String::from("2026-10-22"),
+                },
+            );
+        }
+        (Err(error), _) | (_, Err(error)) =&gt; {
+            state.status = error;
+        }
+    }
+    println!("Route 1 (Coordinates):\n{state:#?}\n");
+
+    // Route 2: CityState + archive (past) dates
+    run_lookup(
+        &amp;mut state,
+        WeatherQueryRequest {
+            location: LocationQuery::CityState {
+                city: String::from("Lagos"),
+                state: String::from("Lagos"),
+            },
+            start_date: String::from("2026-10-10"),
+            end_date: String::from("2026-10-12"),
+        },
+    );
+    println!("Route 2 (CityState):\n{state:#?}");
 }</code></pre>
-      <p>Run <code>cargo run --bin lesson_06</code>. It should print <code>Request weather at (6.52, 3.38)</code>. Change the value to the <code>CityState</code> variant, using <code>String::from("Lagos")</code> for both fields, then run it again. The enum forces us to choose one route, and <code>match</code> handles each route before any network call is made.</p>
+      <p>Save all three files and run <code>cargo run</code>. Route 1 should print a <code>forecast</code> URL directly from coordinates. Route 2 should geocode <code>Lagos, Lagos</code> to <code>(6.52, 3.38)</code> and print an <code>archive</code> URL because the date range ends before <code>2026-10-21</code>.</p>
+      <div class="callout"><strong>Warnings drop from 3 to 2:</strong> Because <code>LocationQuery::CityState</code> is now constructed and matched, that warning disappears. Only <code>input_location</code> and the two <code>WeatherQueryResult</code> fields wait for later lessons.</div>
+    </section>
+
+    <section class="tech-card card-pad">
+      <h2>What changed in the three files, and why?</h2>
+      <p>In Lesson 5, the background worker built a mock result directly. In Lesson 6, we split weather routing into its own module so each file has one clear job.</p>
+
+      <h3>1. <code>src/weather_service.rs</code>: geocode places and pick the endpoint</h3>
+      <ol>
+        <li><code>geocode_city</code> turns a place name into a <code>ResolvedLocation</code> (label, latitude, longitude) or returns <code>Err</code> if the city is unknown.</li>
+        <li><code>resolve_location</code> matches on <code>&amp;LocationQuery</code>: <code>CityState</code> calls <code>geocode_city</code>, while <code>Coordinates</code> skips straight ahead.</li>
+        <li><code>build_request_url</code> chooses Open-Meteo's <code>archive</code> endpoint when <code>end_date &lt; today</code> and the <code>forecast</code> endpoint otherwise.</li>
+        <li><code>fetch_weather</code> validates the date order, calls <code>resolve_location(&amp;request.location)?</code>, prepares the URL, and returns a <code>Result</code>.</li>
+      </ol>
+
+      <h3>2. <code>src/worker.rs</code>: stay focused on threads and channels</h3>
+      <p><code>start_fetch</code> no longer knows anything about coordinates or dates. It only spawns the thread, passes the request to <code>weather_service::fetch_weather</code>, and sends back <code>WorkerMessage::Success</code> or <code>WorkerMessage::Failure</code>.</p>
+
+      <h3>3. <code>src/main.rs</code>: test both routes with a shared helper</h3>
+      <p><code>run_lookup(state: &amp;mut AppState, request: WeatherQueryRequest)</code> borrows <code>AppState</code> mutably so we can run two different lookups cleanly — first <code>Coordinates</code> for forecast dates, then <code>CityState</code> for archive dates.</p>
     </section>
 
     <section class="tech-card card-pad">

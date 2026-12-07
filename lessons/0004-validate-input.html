@@ -40,7 +40,7 @@
         <li><strong>Lesson 3 — app state:</strong> run <code>cargo run</code>; check that the first print has <code>latest_result: None</code> and the updated print has <code>Some(...)</code>.</li>
         <li><strong>Lesson 4 — validation:</strong> run <code>cargo run</code>; <code>6.52</code> should parse, <code>west</code> should return an error, and latitude <code>120.0</code> should be rejected as out of range.</li>
         <li><strong>Lesson 5 — worker message:</strong> run <code>cargo run</code>; expect <code>While worker runs:</code> with <code>loading: true</code>, then <code>After worker finishes:</code> with the loaded result.</li>
-        <li><strong>Lesson 6 — location route:</strong> run <code>cargo run --bin lesson_06</code> with coordinates, then switch to the city/state variant and run again; each should take its own <code>match</code> branch.</li>
+        <li><strong>Lesson 6 — location route:</strong> run <code>cargo run</code>; expect Route 1 (coordinates) to build a <code>forecast</code> URL and Route 2 (<code>CityState</code>) to geocode Lagos and build an <code>archive</code> URL.</li>
         <li><strong>Lesson 7 — normalize data:</strong> run <code>cargo run --bin lesson_07</code>; inspect the normalized record for a present temperature and a missing value represented by <code>None</code>. This example uses mock, already-decoded data, not a live API.</li>
         <li><strong>Lesson 8 — render state:</strong> run <code>cargo run --bin lesson_08</code>; expect one message for no result and another for a loaded result.</li>
         <li><strong>Lesson 9 — save history:</strong> run <code>cargo run --bin lesson_09</code>, then inspect <code>weather-history.txt</code> in the project folder.</li>
