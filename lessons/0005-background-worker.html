@@ -99,48 +99,156 @@ thread::spawn(move || {
     </section>
 
     <section class="tech-card card-pad">
-      <h2>Code along: send a result back from a worker thread</h2>
-      <p>We will keep our first four files and add a separate runnable example. In Zed's file tree, right-click <code>src</code>, choose <strong>New Folder</strong>, and name it <code>bin</code>. Inside it, create <code>lesson_05.rs</code> and paste this complete program. Cargo automatically treats each Rust file in <code>src/bin</code> as its own executable, so we do not need to edit <code>Cargo.toml</code> or replace <code>src/main.rs</code>:</p>
-      <pre><code>use std::sync::mpsc;
+      <h2>Code along: add a background worker module to your crate</h2>
+      <p>We keep growing the same crate structure from Lessons 1 to 4. In this step, we add <code>src/worker.rs</code>, store the channel receiver on <code>AppState</code>, and wire the handoff in <code>src/main.rs</code> so everything still runs with plain <code>cargo run</code>.</p>
+      <p>First, create <code>src/worker.rs</code> and save it:</p>
+      <pre><code>use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
+use crate::models::{LocationQuery, WeatherQueryRequest, WeatherQueryResult};
+
 #[derive(Debug)]
-enum WorkerMessage {
-    Success(String),
+pub enum WorkerMessage {
+    Success(WeatherQueryResult),
     Failure(String),
 }
 
-fn main() {
+pub fn start_fetch(request: WeatherQueryRequest) -&gt; Receiver&lt;WorkerMessage&gt; {
     let (sender, receiver) = mpsc::channel();
-    let worker = thread::spawn(move || {
-        let raw = String::from("6.52");
-        let message = match raw.parse::&lt;f64&gt;() {
-            Ok(latitude) =&gt; {
-                WorkerMessage::Success(format!("Latitude {latitude} is valid"))
-            }
-            Err(_) =&gt; {
-                WorkerMessage::Failure(String::from("Latitude is not a number"))
-            }
+
+    thread::spawn(move || {
+        let message = if request.start_date &gt; request.end_date {
+            WorkerMessage::Failure(String::from("Start date must be on or before end date"))
+        } else {
+            let label = match request.location {
+                LocationQuery::CityState { city, state } =&gt; format!("{city}, {state}"),
+                LocationQuery::Coordinates {
+                    latitude,
+                    longitude,
+                } =&gt; format!("{latitude:.2}, {longitude:.2}"),
+            };
+
+            let result = WeatherQueryResult {
+                location: format!("{label} ({} to {})", request.start_date, request.end_date),
+                temperature_c: Some(29.4),
+            };
+
+            WorkerMessage::Success(result)
         };
 
-        sender
-            .send(message)
-            .expect("the receiver should still be open");
+        let _ = sender.send(message);
     });
 
-    match receiver.recv() {
-        Ok(WorkerMessage::Success(message)) =&gt; {
-            println!("Worker succeeded: {message}");
+    receiver
+}</code></pre>
+      <p>Next, replace <code>src/app_state.rs</code> with this version. We add <code>worker_rx</code> so <code>AppState</code> can hold the receiving end of the channel while the worker runs:</p>
+      <pre><code>use std::sync::mpsc::Receiver;
+
+use crate::models::{WeatherQueryRequest, WeatherQueryResult};
+use crate::worker::WorkerMessage;
+
+#[derive(Debug)]
+pub struct AppState {
+    pub input_location: String,
+    pub loading: bool,
+    pub request: Option&lt;WeatherQueryRequest&gt;,
+    pub worker_rx: Option&lt;Receiver&lt;WorkerMessage&gt;&gt;,
+    pub latest_result: Option&lt;WeatherQueryResult&gt;,
+    pub status: String,
+}
+
+impl AppState {
+    pub fn new() -&gt; Self {
+        Self {
+            input_location: String::from("Lagos"),
+            loading: false,
+            request: None,
+            worker_rx: None,
+            latest_result: None,
+            status: String::from("Ready"),
         }
-        Ok(WorkerMessage::Failure(message)) =&gt; {
-            println!("Worker failed: {message}");
+    }
+}</code></pre>
+      <p>Finally, replace <code>src/main.rs</code> so the validated request moves into the worker thread and the result returns through the channel:</p>
+      <pre><code>mod app_state;
+mod input;
+mod models;
+mod worker;
+
+use app_state::AppState;
+use models::{LocationQuery, WeatherQueryRequest};
+use worker::WorkerMessage;
+
+fn main() {
+    let latitude = input::parse_latitude("6.52");
+    let longitude = input::parse_longitude("3.38");
+    let mut state = AppState::new();
+
+    match (latitude, longitude) {
+        (Ok(latitude), Ok(longitude)) =&gt; {
+            state.request = Some(WeatherQueryRequest {
+                location: LocationQuery::Coordinates {
+                    latitude,
+                    longitude,
+                },
+                start_date: String::from("2026-10-21"),
+                end_date: String::from("2026-10-22"),
+            });
+            state.status = String::from("Coordinates validated");
         }
-        Err(error) =&gt; eprintln!("Worker channel closed: {error}"),
+        (Err(error), _) | (_, Err(error)) =&gt; {
+            state.status = error;
+        }
     }
 
-    worker.join().expect("the worker should not panic");
+    if let Some(request) = state.request.take() {
+        state.loading = true;
+        state.status = String::from("Fetching weather in background...");
+        state.worker_rx = Some(worker::start_fetch(request));
+        println!("While worker runs:\n{state:#?}\n");
+    }
+
+    if let Some(receiver) = state.worker_rx.take() {
+        state.loading = false;
+        match receiver.recv() {
+            Ok(WorkerMessage::Success(result)) =&gt; {
+                state.latest_result = Some(result);
+                state.status = String::from("Weather loaded");
+            }
+            Ok(WorkerMessage::Failure(error)) =&gt; {
+                state.status = error;
+            }
+            Err(error) =&gt; {
+                state.status = format!("Worker channel closed: {error}");
+            }
+        }
+    }
+
+    println!("After worker finishes:\n{state:#?}");
 }</code></pre>
-      <p>Save it, then run <code>cargo run --bin lesson_05</code>. You should see <code>Worker succeeded: Latitude 6.52 is valid</code>. The <code>move</code> closure takes ownership of <code>sender</code> and <code>raw</code> so they remain valid in the new thread. The message enum limits what the worker can send. This small terminal example waits for the result; a GUI must keep its window responsive and check for messages without blocking.</p>
+      <p>Save all three files and run <code>cargo run</code>. You will see two snapshots of <code>AppState</code>: first while the worker is running (<code>loading: true</code>, <code>worker_rx: Some(...)</code>), and then after the worker sends the result back (<code>loading: false</code>, <code>latest_result: Some(...)</code>, <code>status: "Weather loaded"</code>).</p>
+      <div class="callout"><strong>Why did warnings drop from 5 to 3?</strong> A compiler warning is not an error — Cargo still builds and runs your program. Because the worker now reads <code>loading</code>, <code>request</code>, <code>latest_result</code>, <code>latitude</code>, <code>longitude</code>, <code>start_date</code>, and <code>end_date</code>, those warnings disappear. The 3 remaining <code>dead_code</code> warnings are reminders for later lessons: <code>CityState</code> (Lesson 6), rendering <code>location</code> and <code>temperature_c</code> directly (Lesson 8), and user input in <code>input_location</code>.</div>
+    </section>
+
+    <section class="tech-card card-pad">
+      <h2>What changed in the three files, and why?</h2>
+      <p>In Lesson 4, the app checked coordinates and stored a validated request inside <code>AppState</code>. In Lesson 5, we hand that request to a background worker thread and receive a typed message back through a channel.</p>
+
+      <h3>1. <code>src/worker.rs</code>: run work on a background thread</h3>
+      <p><code>WorkerMessage</code> defines the only two replies the worker can send back: <code>Success(WeatherQueryResult)</code> or <code>Failure(String)</code>. Inside <code>start_fetch</code>:</p>
+      <ol>
+        <li><code>mpsc::channel()</code> creates a paired <code>sender</code> and <code>receiver</code>.</li>
+        <li><code>thread::spawn(move || { ... })</code> starts a new thread and moves ownership of <code>request</code> and <code>sender</code> into it.</li>
+        <li>If <code>start_date</code> is after <code>end_date</code>, the worker sends <code>WorkerMessage::Failure</code>; otherwise it builds a mock <code>WeatherQueryResult</code> and sends <code>WorkerMessage::Success</code>.</li>
+        <li><code>start_fetch</code> returns <code>receiver</code> immediately so the caller can wait or check for the reply later.</li>
+      </ol>
+
+      <h3>2. <code>src/app_state.rs</code>: hold the channel receiver</h3>
+      <p>We added <code>worker_rx: Option&lt;Receiver&lt;WorkerMessage&gt;&gt;</code>. When no lookup is running, it is <code>None</code>. While the worker is out, it holds <code>Some(receiver)</code> so the app knows where the reply will arrive.</p>
+
+      <h3>3. <code>src/main.rs</code>: hand off the request and handle the reply</h3>
+      <p><code>state.request.take()</code> removes the validated request from <code>AppState</code> (leaving <code>None</code>) and hands ownership directly to <code>worker::start_fetch</code> — like handing your market list to the runner so it is now in their hands, not yours. Then <code>state.worker_rx.take()</code> takes the receiver and waits with <code>receiver.recv()</code>, clearing <code>loading</code> and updating either <code>latest_result</code> or <code>status</code>.</p>
+      <div class="callout"><strong>Try the failure experiment:</strong> In <code>src/main.rs</code>, temporarily change <code>start_date</code> from <code>"2026-10-21"</code> to <code>"2026-10-25"</code> and run <code>cargo run</code>. Watch <code>loading</code> return to <code>false</code>, <code>latest_result</code> stay <code>None</code>, and <code>status</code> become <code>"Start date must be on or before end date"</code>. Change it back to <code>"2026-10-21"</code> when you finish.</div>
     </section>
 
     <section class="tech-card card-pad">

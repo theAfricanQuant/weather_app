@@ -1,9 +1,4 @@
-fn parse_coordinate(
-    raw: &str,
-    label: &str,
-    min: f64,
-    max: f64,
-) -> Result<f64, String> {
+fn parse_coordinate(raw: &str, label: &str, min: f64, max: f64) -> Result<f64, String> {
     let value = raw
         .trim()
         .parse::<f64>()
