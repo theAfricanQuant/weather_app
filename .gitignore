@@ -3,3 +3,7 @@
 
 # Reference implementation, cloned locally for reading. Not part of the course.
 /source/
+
+# Generated runtime outputs from Lesson 09
+/weather-history.txt
+/weather-export.csv

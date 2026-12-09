@@ -66,27 +66,178 @@
     </section>
 
     <section class="tech-card card-pad">
-      <h2>Code along: save a small history file</h2>
-      <p>Create <code>src/bin/lesson_09.rs</code> and paste this complete program. It writes a plain text file in the project folder so we can focus on Rust file errors before we study JSON and CSV formats.</p>
+      <h2>Code along: save history and export day rows to CSV</h2>
+      <p>We keep growing the same crate from Lessons 1 to 8 — still using only the standard library (<code>std::fs</code> and <code>std::io</code>) and plain <code>cargo run</code>. In this step, we add <code>src/history_service.rs</code> to write both a history log and a day-by-day CSV export, then wire both calls into <code>src/main.rs</code>.</p>
+      <p>First, create <code>src/history_service.rs</code>:</p>
       <pre><code>use std::fs;
 use std::io;
 
-fn save_history(path: &amp;str, entries: &amp;[String]) -&gt; io::Result&lt;()&gt; {
+use crate::models::WeatherQueryResult;
+
+pub fn format_history_line(result: &amp;WeatherQueryResult) -&gt; String {
+    format!("{} ({} days)", result.location, result.days.len())
+}
+
+pub fn save_history(path: &amp;str, entries: &amp;[String]) -&gt; io::Result&lt;()&gt; {
     fs::write(path, entries.join("\n"))
 }
 
-fn main() {
-    let entries = vec![
-        String::from("2026-10-21: Lagos, 31.5 C"),
-        String::from("2026-10-22: Lagos, 30.8 C"),
-    ];
+fn opt_to_cell(value: Option&lt;f64&gt;) -&gt; String {
+    match value {
+        Some(v) =&gt; format!("{v:.1}"),
+        None =&gt; String::new(),
+    }
+}
 
-    match save_history("weather-history.txt", &amp;entries) {
-        Ok(()) =&gt; println!("Saved {} history entries", entries.len()),
-        Err(error) =&gt; eprintln!("Could not save history: {error}"),
+pub fn export_csv(
+    path: &amp;str,
+    result: &amp;WeatherQueryResult,
+) -&gt; io::Result&lt;()&gt; {
+    let mut rows = Vec::new();
+    rows.push(String::from(
+        "location,date,source,description,high_c,low_c,rain_mm",
+    ));
+
+    for day in &amp;result.days {
+        let high = opt_to_cell(day.high_c);
+        let low = opt_to_cell(day.low_c);
+        let rain = opt_to_cell(day.rain_mm);
+        let row = format!(
+            "\"{}\",{},{},{},{},{},{}",
+            result.location,
+            day.date,
+            day.source,
+            day.description,
+            high,
+            low,
+            rain
+        );
+        rows.push(row);
+    }
+
+    fs::write(path, rows.join("\n"))
+}</code></pre>
+      <p>Next, update <code>src/main.rs</code> so every successful lookup appends a summary line to <code>history</code>, then saves <code>weather-history.txt</code> and exports <code>weather-export.csv</code>:</p>
+      <pre><code>mod app_state;
+mod history_service;
+mod input;
+mod models;
+mod view;
+mod weather_service;
+mod worker;
+
+use app_state::AppState;
+use history_service::{export_csv, format_history_line, save_history};
+use models::{LocationQuery, WeatherQueryRequest};
+use worker::WorkerMessage;
+
+fn run_lookup(
+    state: &amp;mut AppState,
+    history: &amp;mut Vec&lt;String&gt;,
+    request: WeatherQueryRequest,
+) {
+    state.request = Some(request);
+
+    if let Some(request) = state.request.take() {
+        state.loading = true;
+        state.status = String::from("Fetching weather...");
+        state.worker_rx = Some(worker::start_fetch(request));
+    }
+
+    if let Some(receiver) = state.worker_rx.take() {
+        state.loading = false;
+        match receiver.recv() {
+            Ok(WorkerMessage::Success(result)) =&gt; {
+                let entry = format_history_line(&amp;result);
+                history.push(entry);
+                state.latest_result = Some(result);
+                state.status = String::from("Weather loaded");
+            }
+            Ok(WorkerMessage::Failure(error)) =&gt; {
+                state.latest_result = None;
+                state.status = error;
+            }
+            Err(error) =&gt; {
+                state.latest_result = None;
+                state.status = format!("Channel closed: {error}");
+            }
+        }
+    }
+}
+
+fn main() {
+    let mut state = AppState::new();
+    let mut history: Vec&lt;String&gt; = Vec::new();
+    println!("{}", view::render_state(&amp;state));
+
+    // Route 1: Coordinates + forecast dates
+    let latitude = input::parse_latitude("6.52");
+    let longitude = input::parse_longitude("3.38");
+
+    match (latitude, longitude) {
+        (Ok(latitude), Ok(longitude)) =&gt; {
+            run_lookup(
+                &amp;mut state,
+                &amp;mut history,
+                WeatherQueryRequest {
+                    location: LocationQuery::Coordinates {
+                        latitude,
+                        longitude,
+                    },
+                    start_date: String::from("2026-10-21"),
+                    end_date: String::from("2026-10-22"),
+                },
+            );
+        }
+        (Err(error), _) | (_, Err(error)) =&gt; {
+            state.status = error;
+        }
+    }
+    println!("{}", view::render_state(&amp;state));
+
+    // Route 2: CityState + archive (past) dates
+    run_lookup(
+        &amp;mut state,
+        &amp;mut history,
+        WeatherQueryRequest {
+            location: LocationQuery::CityState {
+                city: String::from("Lagos"),
+                state: String::from("Lagos"),
+            },
+            start_date: String::from("2026-10-10"),
+            end_date: String::from("2026-10-12"),
+        },
+    );
+    println!("{}", view::render_state(&amp;state));
+
+    match save_history("weather-history.txt", &amp;history) {
+        Ok(()) =&gt; println!("Saved {} history entries.", history.len()),
+        Err(e) =&gt; eprintln!("History save failed: {e}"),
+    }
+
+    if let Some(latest) = state.latest_result.as_ref() {
+        match export_csv("weather-export.csv", latest) {
+            Ok(()) =&gt; println!("Exported CSV to weather-export.csv."),
+            Err(e) =&gt; eprintln!("CSV export failed: {e}"),
+        }
     }
 }</code></pre>
-      <p>Run <code>cargo run --bin lesson_09</code>, then look for <code>weather-history.txt</code> in the project root. <code>&amp;[String]</code> is a read-only borrowed view of the entries; <code>fs::write</code> returns a <code>Result</code>, so the program reports either success or the file error. A real CSV file needs correct escaping for commas and quotes, which is why the reference app uses a CSV crate for export.</p>
+      <p>Run <code>cargo run</code>, then inspect <code>weather-history.txt</code> (2 summary lines) and <code>weather-export.csv</code> (header + 2 day rows with empty cells for missing rain). Notice that location strings containing commas are quoted so spreadsheet tools keep the columns aligned; in production, a dedicated crate like <code>csv</code> handles all escaping rules.</p>
+    </section>
+
+    <section class="tech-card card-pad">
+      <h2>What changed in the two files, and why?</h2>
+      <p>Like a Lagos shop keeping a ledger for itself and handing customers a take-away receipt, history storage and spreadsheet export are separate actions with their own error paths.</p>
+
+      <h3>1. <code>src/history_service.rs</code>: ledger + CSV export with <code>io::Result&lt;()&gt;</code></h3>
+      <ol>
+        <li><code>save_history</code> borrows <code>&amp;[String]</code> (a read-only slice) and calls <code>fs::write</code>, returning <code>io::Result&lt;()&gt;</code> so the caller handles disk failures explicitly.</li>
+        <li><code>opt_to_cell</code> converts <code>Some(31.5)</code> to <code>"31.5"</code> and <code>None</code> to an empty CSV cell instead of inventing zero.</li>
+        <li><code>export_csv</code> flattens each <code>WeatherDayRecord</code> inside <code>result.days</code> into one CSV row per day.</li>
+      </ol>
+
+      <h3>2. <code>src/main.rs</code>: separate fetch success from disk I/O</h3>
+      <p>Each successful lookup records a summary line in <code>history</code> before moving <code>result</code> into <code>state.latest_result</code>. Afterwards, <code>main</code> saves the history file and exports the CSV in separate <code>match</code> blocks so a disk error reports clearly without erasing the fetched weather.</p>
     </section>
 
     <section class="tech-card card-pad">
