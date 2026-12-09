@@ -93,6 +93,11 @@ fn geocode_city(city: &str, state: &str) -> Result<ResolvedLocation, String> {
             latitude: 30.27,
             longitude: -97.74,
         }),
+        ("port harcourt", "rivers") => Ok(ResolvedLocation {
+            label: String::from("Port Harcourt, Rivers"),
+            latitude: 4.82,
+            longitude: 7.05,
+        }),
         _ => Err(format!("Could not geocode '{city}, {state}'")),
     }
 }

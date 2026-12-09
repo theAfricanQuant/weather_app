@@ -1,3 +1,27 @@
+#[derive(Debug)]
+pub struct QuickCity {
+    pub city: &'static str,
+    pub state: &'static str,
+}
+
+pub const QUICK_CITIES: [QuickCity; 4] = [
+    QuickCity {
+        city: "Lagos",
+        state: "Lagos",
+    },
+    QuickCity {
+        city: "Abuja",
+        state: "FCT",
+    },
+    QuickCity {
+        city: "Austin",
+        state: "Texas",
+    },
+    QuickCity {
+        city: "Port Harcourt",
+        state: "Rivers",
+    },
+];
 
 #[derive(Debug)]
 pub enum LocationQuery {
