@@ -71,41 +71,241 @@ precipitation = daily.get("precipitation_sum")</code></pre>
     </section>
 
     <section class="tech-card card-pad">
-      <h2>Code along: normalize outside data into our own record</h2>
-      <p>Create <code>src/bin/lesson_07.rs</code> and paste this complete program. We use a small mock response so the exercise runs without an API key, network request, or extra crate.</p>
+      <h2>Code along: normalize outside data into our own day records</h2>
+      <p>We keep growing the same crate from Lessons 1 to 6 — still using only the standard library and plain <code>cargo run</code>. In this step, we add <code>WeatherDayRecord</code> to <code>src/models.rs</code> and normalize a mock API response inside <code>src/weather_service.rs</code>. Neither <code>src/worker.rs</code> nor <code>src/main.rs</code> needs to change.</p>
+      <p>First, update <code>src/models.rs</code> so a weather result holds a vector of clean day records:</p>
       <pre><code>#[derive(Debug)]
-struct ApiDay {
-    date: String,
-    maximum_c: Option&lt;f64&gt;,
-    precipitation_mm: Option&lt;f64&gt;,
+pub enum LocationQuery {
+    CityState { city: String, state: String },
+    Coordinates { latitude: f64, longitude: f64 },
 }
 
 #[derive(Debug)]
-struct WeatherDayRecord {
-    date: String,
-    high_c: Option&lt;f64&gt;,
-    rain_mm: Option&lt;f64&gt;,
+pub struct WeatherQueryRequest {
+    pub location: LocationQuery,
+    pub start_date: String,
+    pub end_date: String,
 }
 
-fn normalize(day: ApiDay) -&gt; WeatherDayRecord {
-    WeatherDayRecord {
-        date: day.date,
-        high_c: day.maximum_c,
-        rain_mm: day.precipitation_mm,
+#[derive(Debug)]
+pub struct WeatherDayRecord {
+    pub date: String,
+    pub high_c: Option&lt;f64&gt;,
+    pub low_c: Option&lt;f64&gt;,
+    pub rain_mm: Option&lt;f64&gt;,
+    pub description: String,
+    pub source: String,
+}
+
+#[derive(Debug)]
+pub struct WeatherQueryResult {
+    pub location: String,
+    pub days: Vec&lt;WeatherDayRecord&gt;,
+}</code></pre>
+      <p>Next, update <code>src/weather_service.rs</code> to add the raw API shape (<code>OpenMeteoDaily</code>), the two <code>expand_*</code> helpers, weather-code descriptions, and <code>build_day_records</code>:</p>
+      <pre><code>use crate::models::{
+    LocationQuery, WeatherDayRecord, WeatherQueryRequest, WeatherQueryResult,
+};
+
+pub struct ResolvedLocation {
+    pub label: String,
+    pub latitude: f64,
+    pub longitude: f64,
+}
+
+struct OpenMeteoDaily {
+    time: Vec&lt;String&gt;,
+    temperature_2m_max: Option&lt;Vec&lt;f64&gt;&gt;,
+    temperature_2m_min: Option&lt;Vec&lt;f64&gt;&gt;,
+    precipitation_sum: Option&lt;Vec&lt;f64&gt;&gt;,
+    weather_code: Option&lt;Vec&lt;i32&gt;&gt;,
+}
+
+fn expand_f64_vec(
+    values: Option&lt;Vec&lt;f64&gt;&gt;,
+    expected_len: usize,
+) -&gt; Vec&lt;Option&lt;f64&gt;&gt; {
+    match values {
+        Some(list) if list.len() == expected_len =&gt; {
+            list.into_iter().map(Some).collect()
+        }
+        _ =&gt; vec![None; expected_len],
     }
 }
 
-fn main() {
-    let api_day = ApiDay {
-        date: String::from("2026-10-21"),
-        maximum_c: Some(31.5),
-        precipitation_mm: None,
+fn expand_i32_vec(
+    values: Option&lt;Vec&lt;i32&gt;&gt;,
+    expected_len: usize,
+) -&gt; Vec&lt;Option&lt;i32&gt;&gt; {
+    match values {
+        Some(list) if list.len() == expected_len =&gt; {
+            list.into_iter().map(Some).collect()
+        }
+        _ =&gt; vec![None; expected_len],
+    }
+}
+
+fn describe_weather_code(code: Option&lt;i32&gt;) -&gt; String {
+    let text = match code {
+        Some(0) =&gt; "Clear sky",
+        Some(1..=3) =&gt; "Partly cloudy",
+        Some(61..=65) =&gt; "Rain",
+        Some(95..=99) =&gt; "Thunderstorm",
+        Some(_) =&gt; "Other conditions",
+        None =&gt; "Unavailable",
     };
 
-    let record = normalize(api_day);
-    println!("{record:#?}");
+    String::from(text)
+}
+
+fn build_day_records(
+    daily: OpenMeteoDaily,
+    source: &amp;str,
+) -&gt; Vec&lt;WeatherDayRecord&gt; {
+    let expected_len = daily.time.len();
+    let highs = expand_f64_vec(daily.temperature_2m_max, expected_len);
+    let lows = expand_f64_vec(daily.temperature_2m_min, expected_len);
+    let rain = expand_f64_vec(daily.precipitation_sum, expected_len);
+    let codes = expand_i32_vec(daily.weather_code, expected_len);
+
+    daily
+        .time
+        .into_iter()
+        .enumerate()
+        .map(|(index, date)| WeatherDayRecord {
+            date,
+            high_c: highs[index],
+            low_c: lows[index],
+            rain_mm: rain[index],
+            description: describe_weather_code(codes[index]),
+            source: String::from(source),
+        })
+        .collect()
+}
+
+fn mock_api_response(start_date: &amp;str, end_date: &amp;str) -&gt; OpenMeteoDaily {
+    OpenMeteoDaily {
+        time: vec![String::from(start_date), String::from(end_date)],
+        temperature_2m_max: Some(vec![31.5, 30.2]),
+        temperature_2m_min: Some(vec![24.1, 23.8]),
+        precipitation_sum: None, // API omitted rain — must stay None, not 0.0
+        weather_code: Some(vec![1, 61]),
+    }
+}
+
+fn geocode_city(city: &amp;str, state: &amp;str) -&gt; Result&lt;ResolvedLocation, String&gt; {
+    match (
+        city.trim().to_lowercase().as_str(),
+        state.trim().to_lowercase().as_str(),
+    ) {
+        ("lagos", "lagos") =&gt; Ok(ResolvedLocation {
+            label: String::from("Lagos, Lagos"),
+            latitude: 6.52,
+            longitude: 3.38,
+        }),
+        ("abuja", "fct") =&gt; Ok(ResolvedLocation {
+            label: String::from("Abuja, FCT"),
+            latitude: 9.07,
+            longitude: 7.40,
+        }),
+        ("austin", "texas") =&gt; Ok(ResolvedLocation {
+            label: String::from("Austin, Texas"),
+            latitude: 30.27,
+            longitude: -97.74,
+        }),
+        _ =&gt; Err(format!("Could not geocode '{city}, {state}'")),
+    }
+}
+
+pub fn resolve_location(
+    query: &amp;LocationQuery,
+) -&gt; Result&lt;ResolvedLocation, String&gt; {
+    match query {
+        LocationQuery::CityState { city, state } =&gt; geocode_city(city, state),
+        LocationQuery::Coordinates {
+            latitude,
+            longitude,
+        } =&gt; Ok(ResolvedLocation {
+            label: format!("{latitude:.2}, {longitude:.2}"),
+            latitude: *latitude,
+            longitude: *longitude,
+        }),
+    }
+}
+
+pub fn build_request_url(
+    location: &amp;ResolvedLocation,
+    start_date: &amp;str,
+    end_date: &amp;str,
+    today: &amp;str,
+) -&gt; String {
+    let base_url = if end_date &lt; today {
+        "https://archive-api.open-meteo.com/v1/archive"
+    } else {
+        "https://api.open-meteo.com/v1/forecast"
+    };
+
+    format!(
+        "{base_url}?latitude={:.2}&amp;longitude={:.2}&amp;start_date={start_date}&amp;end_date={end_date}",
+        location.latitude, location.longitude
+    )
+}
+
+pub fn fetch_weather(
+    request: WeatherQueryRequest,
+) -&gt; Result&lt;WeatherQueryResult, String&gt; {
+    if request.start_date &gt; request.end_date {
+        return Err(String::from("Start date must be on or before end date"));
+    }
+
+    let resolved = resolve_location(&amp;request.location)?;
+    let url = build_request_url(
+        &amp;resolved,
+        &amp;request.start_date,
+        &amp;request.end_date,
+        "2026-10-21",
+    );
+
+    println!("Prepared request URL: {url}");
+
+    let source = if request.end_date.as_str() &lt; "2026-10-21" {
+        "archive"
+    } else {
+        "forecast"
+    };
+
+    let raw_daily = mock_api_response(&amp;request.start_date, &amp;request.end_date);
+    let days = build_day_records(raw_daily, source);
+
+    Ok(WeatherQueryResult {
+        location: format!(
+            "{} ({} to {})",
+            resolved.label, request.start_date, request.end_date
+        ),
+        days,
+    })
 }</code></pre>
-      <p>Run <code>cargo run --bin lesson_07</code>. The printed record keeps the temperature as <code>Some(31.5)</code> and the unavailable rainfall as <code>None</code>. The API-shaped type is the delivery at the market gate; <code>normalize</code> checks and reshapes it before the rest of the app relies on it. We are mocking already-decoded data here; the reference app uses Serde to decode real JSON.</p>
+      <p>Save both files and run <code>cargo run</code>. Route 1 prints two <code>forecast</code> day records and Route 2 prints two <code>archive</code> day records. Notice that <code>rain_mm</code> stays <code>None</code> (never invented as <code>0.0</code>) and numeric weather codes (<code>1</code>, <code>61</code>) become <code>"Partly cloudy"</code> and <code>"Rain"</code>.</p>
+      <div class="callout"><strong>Expected compiler warnings (3):</strong> Rust warns that the fields on <code>WeatherDayRecord</code>, <code>WeatherQueryResult</code>, and <code>input_location</code> are not read yet (beyond <code>Debug</code> printing). Lesson 8 reads and renders them to the screen.</div>
+    </section>
+
+    <section class="tech-card card-pad">
+      <h2>What changed in the two files, and why?</h2>
+      <p>Like sorting a produce delivery at the Mile 12 Market gate before handing baskets to stalls, all API cleanup happens inside <code>weather_service.rs</code> so the rest of the crate only sees predictable day records.</p>
+
+      <h3>1. <code>src/models.rs</code>: one predictable record per day</h3>
+      <p><code>WeatherQueryResult</code> moved from one placeholder <code>temperature_c</code> field to <code>days: Vec&lt;WeatherDayRecord&gt;</code>. Each day record always carries the same six fields: <code>date</code>, <code>high_c</code>, <code>low_c</code>, <code>rain_mm</code>, <code>description</code>, and <code>source</code>.</p>
+
+      <h3>2. <code>src/weather_service.rs</code>: normalize at the boundary</h3>
+      <ol>
+        <li><code>OpenMeteoDaily</code> stays private to <code>weather_service.rs</code> — it models the outside API's parallel arrays where optional fields may be <code>None</code>.</li>
+        <li><code>expand_f64_vec</code> and <code>expand_i32_vec</code> check whether an optional array exists and matches <code>daily.time.len()</code>; if missing or mismatched, every slot becomes <code>None</code> instead of inventing <code>0.0</code>.</li>
+        <li><code>describe_weather_code</code> translates numeric WMO codes into readable labels (or <code>"Unavailable"</code> when <code>None</code>).</li>
+        <li><code>build_day_records</code> zips each date with its normalized slots to produce <code>Vec&lt;WeatherDayRecord&gt;</code>.</li>
+      </ol>
+
+      <h3>3. Why <code>src/worker.rs</code> and <code>src/main.rs</code> did not change</h3>
+      <p>Because the background thread and app state already pass <code>WeatherQueryResult</code> across the channel, upgrading what lives inside that struct required zero edits to concurrency or orchestration code.</p>
     </section>
 
     <section class="tech-card card-pad">
