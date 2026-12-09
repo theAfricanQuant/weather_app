@@ -1,6 +1,7 @@
 mod app_state;
 mod input;
 mod models;
+mod view;
 mod weather_service;
 mod worker;
 
@@ -13,7 +14,7 @@ fn run_lookup(state: &mut AppState, request: WeatherQueryRequest) {
 
     if let Some(request) = state.request.take() {
         state.loading = true;
-        state.status = String::from("Fetching weather in background...");
+        state.status = String::from("Fetching weather...");
         state.worker_rx = Some(worker::start_fetch(request));
     }
 
@@ -30,7 +31,7 @@ fn run_lookup(state: &mut AppState, request: WeatherQueryRequest) {
             }
             Err(error) => {
                 state.latest_result = None;
-                state.status = format!("Worker channel closed: {error}");
+                state.status = format!("Channel closed: {error}");
             }
         }
     }
@@ -38,6 +39,7 @@ fn run_lookup(state: &mut AppState, request: WeatherQueryRequest) {
 
 fn main() {
     let mut state = AppState::new();
+    println!("{}", view::render_state(&state));
 
     // Route 1: Coordinates + forecast dates
     let latitude = input::parse_latitude("6.52");
@@ -61,7 +63,7 @@ fn main() {
             state.status = error;
         }
     }
-    println!("Route 1 (Coordinates):\n{state:#?}\n");
+    println!("{}", view::render_state(&state));
 
     // Route 2: CityState + archive (past) dates
     run_lookup(
@@ -75,5 +77,5 @@ fn main() {
             end_date: String::from("2026-10-12"),
         },
     );
-    println!("Route 2 (CityState):\n{state:#?}");
+    println!("{}", view::render_state(&state));
 }
