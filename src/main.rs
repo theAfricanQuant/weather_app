@@ -9,7 +9,7 @@ mod worker;
 
 use app_state::AppState;
 use history_service::{export_csv, format_history_line, save_history};
-use models::{LocationQuery, WeatherQueryRequest};
+use models::{LocationQuery, QUICK_CITIES, WeatherQueryRequest};
 use worker::WorkerMessage;
 
 fn run_lookup(state: &mut AppState, history: &mut Vec<String>, request: WeatherQueryRequest) {
@@ -43,6 +43,12 @@ fn run_lookup(state: &mut AppState, history: &mut Vec<String>, request: WeatherQ
 }
 
 fn main() {
+    println!("Quick cities:");
+    for (i, preset) in QUICK_CITIES.iter().enumerate() {
+        println!("  {}. {}, {}", i + 1, preset.city, preset.state);
+    }
+    println!();
+
     let mut state = AppState::new();
     let mut history: Vec<String> = Vec::new();
     println!("{}", view::render_state(&state));
@@ -83,6 +89,23 @@ fn main() {
             },
             start_date: String::from("2026-10-10"),
             end_date: String::from("2026-10-12"),
+        },
+    );
+    println!("{}", view::render_state(&state));
+
+    // Route 3: Quick-city preset (Port Harcourt)
+    let preset = &QUICK_CITIES[3];
+    state.input_location = String::from(preset.city);
+    run_lookup(
+        &mut state,
+        &mut history,
+        WeatherQueryRequest {
+            location: LocationQuery::CityState {
+                city: String::from(preset.city),
+                state: String::from(preset.state),
+            },
+            start_date: String::from("2026-10-21"),
+            end_date: String::from("2026-10-22"),
         },
     );
     println!("{}", view::render_state(&state));

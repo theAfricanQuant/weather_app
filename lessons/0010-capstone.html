@@ -55,53 +55,87 @@ quick_cities.append(
     <section class="tech-card card-pad">
       <h2>Build sequence for your crate</h2>
       <ol>
-        <li>Create <code>src/bin/lesson_10.rs</code> and run <code>cargo run --bin lesson_10</code>. Confirm that four cities print.</li>
-        <li>Add a fifth <code>QuickCity</code> entry and change <code>[QuickCity; 4]</code> to <code>[QuickCity; 5]</code>.</li>
-        <li>Run <code>cargo run --bin lesson_10</code> again. Confirm all five entries print.</li>
-        <li>Optional compiler demonstration: change the array length to 6 without adding an entry, then run <code>cargo check --bin lesson_10</code>. Read the length mismatch, undo the edit with <code>u</code> in Zed Vim mode, and save.</li>
-        <li>Open the linked upstream <code>models.rs</code> and <code>app.rs</code> in their new tabs. Trace how that full GUI app turns its list into buttons. The upstream folder is separate; our local project uses <code>src/bin/lesson_10.rs</code>.</li>
+        <li>Add <code>QuickCity</code> and <code>pub const QUICK_CITIES: [QuickCity; 4]</code> (Lagos, Abuja, Austin, Port Harcourt) to <code>src/models.rs</code>.</li>
+        <li>Add the <code>("port harcourt", "rivers")</code> arm to <code>geocode_city</code> in <code>src/weather_service.rs</code>.</li>
+        <li>Update <code>src/main.rs</code> to print the preset list with <code>.iter().enumerate()</code> and run Route 3 using <code>&amp;QUICK_CITIES[3]</code>.</li>
+        <li>Run <code>cargo run</code> and confirm <strong>0 warnings</strong>, 4 quick cities listed, Port Harcourt rendered on screen, and 3 entries saved in <code>weather-history.txt</code>.</li>
+        <li>Optional compiler demonstration: change <code>[QuickCity; 4]</code> to <code>[QuickCity; 5]</code> without adding a 5th city, run <code>cargo check</code> to see Rust catch the length mismatch at compile time, then undo with <code>u</code> and save with <code>:x</code>.</li>
       </ol>
-      <div class="callout"><strong>Success criteria:</strong> your local mini-program prints five cities, and you can explain why Rust needs the array length and entry count to agree. In the reference app, a separate UI loop turns each city into a button.</div>
+      <div class="callout"><strong>Success criteria:</strong> Port Harcourt flows end-to-end through <code>models</code> → <code>worker</code> → <code>weather_service</code> → <code>view</code> → <code>history_service</code>, and you can explain why Rust checks fixed array lengths before the app runs.</div>
       <details class="answer-note">
         <summary>Hints after your attempt</summary>
-        <p>The local <code>main</code> loops over <code>QUICK_CITIES</code> with <code>.iter().enumerate()</code>. The compiler compares the declared array length with the number of entries before the program runs.</p>
+        <p><code>QUICK_CITIES</code> is a fixed-size array of <code>&amp;'static str</code> presets, so the compiler verifies that the declared length (<code>4</code>) matches the exact number of entries before compiling.</p>
       </details>
     </section>
 
     <section class="tech-card card-pad">
-      <h2>Code along: add one city and let the compiler check the array</h2>
-      <p>Create <code>src/bin/lesson_10.rs</code> and paste this complete program. It is a tiny console version of a preset-city list, so you can see the fixed array length rule before comparing it with the GUI reference.</p>
+      <h2>Code along: wire Port Harcourt end-to-end through your crate</h2>
+      <p>We finish growing the same crate from Lessons 1 to 9 — still stdlib-only, plain <code>cargo run</code>, and 0 compiler warnings.</p>
+      <p>First, add <code>QuickCity</code> and <code>QUICK_CITIES</code> to <code>src/models.rs</code>:</p>
       <pre><code>#[derive(Debug)]
-struct QuickCity {
-    city: &amp;'static str,
-    state: &amp;'static str,
+pub struct QuickCity {
+    pub city: &amp;'static str,
+    pub state: &amp;'static str,
 }
 
-const QUICK_CITIES: [QuickCity; 4] = [
+pub const QUICK_CITIES: [QuickCity; 4] = [
     QuickCity {
-        city: "Boston",
-        state: "MA",
+        city: "Lagos",
+        state: "Lagos",
     },
     QuickCity {
-        city: "Chicago",
-        state: "IL",
+        city: "Abuja",
+        state: "FCT",
     },
     QuickCity {
-        city: "Denver",
-        state: "CO",
+        city: "Austin",
+        state: "Texas",
     },
     QuickCity {
-        city: "Seattle",
-        state: "WA",
+        city: "Port Harcourt",
+        state: "Rivers",
     },
-];
-
-fn main() {
-    for (index, city) in QUICK_CITIES.iter().enumerate() {
-        println!("{}. {}, {}", index + 1, city.city, city.state);
+];</code></pre>
+      <p>Next, add Port Harcourt to <code>geocode_city</code> in <code>src/weather_service.rs</code> (right above the fallback <code>_ =&gt; Err(...)</code> arm):</p>
+      <pre><code>        ("port harcourt", "rivers") =&gt; Ok(ResolvedLocation {
+            label: String::from("Port Harcourt, Rivers"),
+            latitude: 4.82,
+            longitude: 7.05,
+        }),</code></pre>
+      <p>Finally, import <code>QUICK_CITIES</code> in <code>src/main.rs</code>, print the preset list at startup, and run Route 3 using <code>&amp;QUICK_CITIES[3]</code>:</p>
+      <pre><code>use models::{LocationQuery, QUICK_CITIES, WeatherQueryRequest};</code></pre>
+      <pre><code>    println!("Quick cities:");
+    for (i, preset) in QUICK_CITIES.iter().enumerate() {
+        println!("  {}. {}, {}", i + 1, preset.city, preset.state);
     }
-}</code></pre>
-      <p>Run <code>cargo run --bin lesson_10</code>. Then add one <code>QuickCity</code> entry and change the declared length from <code>4</code> to <code>5</code>. Run it again. If you change only the number, Rust reports that the array length and entries do not match. Python's list would grow dynamically; Rust checks the fixed count in the array's type.</p>
+    println!();</code></pre>
+      <pre><code>    // Route 3: Quick-city preset (Port Harcourt)
+    let preset = &amp;QUICK_CITIES[3];
+    state.input_location = String::from(preset.city);
+    run_lookup(
+        &amp;mut state,
+        &amp;mut history,
+        WeatherQueryRequest {
+            location: LocationQuery::CityState {
+                city: String::from(preset.city),
+                state: String::from(preset.state),
+            },
+            start_date: String::from("2026-10-21"),
+            end_date: String::from("2026-10-22"),
+        },
+    );
+    println!("{}", view::render_state(&amp;state));</code></pre>
+      <p>Run <code>cargo run</code>. All four presets list at the top, Port Harcourt resolves to <code>(4.82, 7.05)</code>, renders cleanly, appends a third line to <code>weather-history.txt</code>, and exports to <code>weather-export.csv</code>.</p>
+    </section>
+
+    <section class="tech-card card-pad">
+      <h2>What changed in the three files, and why?</h2>
+      <p>Like a 4-seat danfo bench whose seat count is welded into the frame, <code>[QuickCity; 4]</code> encodes the preset count directly in its type.</p>
+      <ol>
+        <li><strong><code>src/models.rs</code>:</strong> adds <code>QuickCity</code> using <code>&amp;'static str</code> (baked into the binary, no heap allocation needed in a <code>const</code>) and the fixed-size <code>QUICK_CITIES</code> array.</li>
+        <li><strong><code>src/weather_service.rs</code>:</strong> adds the <code>("port harcourt", "rivers")</code> geocoding arm so the preset resolves cleanly instead of hitting the fallback error.</li>
+        <li><strong><code>src/main.rs</code>:</strong> lists all presets via <code>.iter().enumerate()</code> and runs <code>&amp;QUICK_CITIES[3]</code> through the entire pipeline — worker thread, normalizer, renderer, history ledger, and CSV export.</li>
+      </ol>
     </section>
 
     <section class="tech-card card-pad">
