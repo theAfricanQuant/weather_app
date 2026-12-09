@@ -69,38 +69,156 @@
     </section>
 
     <section class="tech-card card-pad">
-      <h2>Code along: render both empty and loaded states</h2>
-      <p>Create <code>src/bin/lesson_08.rs</code> and paste this complete terminal example. It turns the current data into display text, including the case where no result has arrived yet.</p>
-      <pre><code>struct WeatherDayRecord {
-    date: String,
-    high_c: Option&lt;f64&gt;,
+      <h2>Code along: render empty, forecast, and archive states</h2>
+      <p>We keep growing the same crate from Lessons 1 to 7 — still using only the standard library and plain <code>cargo run</code>. In this step, we add <code>src/view.rs</code> to read <code>&amp;AppState</code> and format clean screen output, then call it three times from <code>src/main.rs</code> (before any fetch, after Route 1, and after Route 2).</p>
+      <p>First, create <code>src/view.rs</code>:</p>
+      <pre><code>use crate::app_state::AppState;
+use crate::models::{WeatherDayRecord, WeatherQueryResult};
+
+fn format_opt(value: Option&lt;f64&gt;, unit: &amp;str) -&gt; String {
+    match value {
+        Some(v) =&gt; format!("{v:.1} {unit}"),
+        None =&gt; String::from("N/A"),
+    }
 }
 
-fn render_day(record: Option&lt;&amp;WeatherDayRecord&gt;) -&gt; String {
-    match record {
-        None =&gt; String::from("No weather result yet."),
-        Some(day) =&gt; {
-            let high = match day.high_c {
-                Some(value) =&gt; format!("{value:.1} °C"),
-                None =&gt; String::from("High temperature unavailable"),
-            };
+fn render_day(day: &amp;WeatherDayRecord) -&gt; String {
+    let high = format_opt(day.high_c, "C");
+    let low = format_opt(day.low_c, "C");
+    let rain = format_opt(day.rain_mm, "mm");
 
-            format!("{} · high: {high}", day.date)
+    format!(
+        "  - {} [{}] | {} | High: {} | Low: {} | Rain: {}",
+        day.date, day.source, day.description, high, low, rain
+    )
+}
+
+fn render_result(result: Option&lt;&amp;WeatherQueryResult&gt;) -&gt; String {
+    match result {
+        None =&gt; String::from("  No weather result yet."),
+        Some(res) =&gt; {
+            let mut lines = Vec::new();
+            lines.push(format!("  Location: {}", res.location));
+            for day in &amp;res.days {
+                lines.push(render_day(day));
+            }
+            lines.join("\n")
+        }
+    }
+}
+
+pub fn render_state(state: &amp;AppState) -&gt; String {
+    let busy = if state.loading { "Loading..." } else { "Idle" };
+    let body = render_result(state.latest_result.as_ref());
+
+    format!(
+        "=== Weather App ===\n\
+         Input : {}\n\
+         State : {} ({})\n\
+         {}\n",
+        state.input_location, state.status, busy, body
+    )
+}</code></pre>
+      <p>Next, update <code>src/main.rs</code> to declare <code>mod view;</code> and render the state before any lookup and after each route:</p>
+      <pre><code>mod app_state;
+mod input;
+mod models;
+mod view;
+mod weather_service;
+mod worker;
+
+use app_state::AppState;
+use models::{LocationQuery, WeatherQueryRequest};
+use worker::WorkerMessage;
+
+fn run_lookup(state: &amp;mut AppState, request: WeatherQueryRequest) {
+    state.request = Some(request);
+
+    if let Some(request) = state.request.take() {
+        state.loading = true;
+        state.status = String::from("Fetching weather...");
+        state.worker_rx = Some(worker::start_fetch(request));
+    }
+
+    if let Some(receiver) = state.worker_rx.take() {
+        state.loading = false;
+        match receiver.recv() {
+            Ok(WorkerMessage::Success(result)) =&gt; {
+                state.latest_result = Some(result);
+                state.status = String::from("Weather loaded");
+            }
+            Ok(WorkerMessage::Failure(error)) =&gt; {
+                state.latest_result = None;
+                state.status = error;
+            }
+            Err(error) =&gt; {
+                state.latest_result = None;
+                state.status = format!("Channel closed: {error}");
+            }
         }
     }
 }
 
 fn main() {
-    let no_result: Option&lt;&amp;WeatherDayRecord&gt; = None;
-    println!("{}", render_day(no_result));
+    let mut state = AppState::new();
+    println!("{}", view::render_state(&amp;state));
 
-    let day = WeatherDayRecord {
-        date: String::from("2026-10-21"),
-        high_c: Some(31.5),
-    };
-    println!("{}", render_day(Some(&amp;day)));
+    // Route 1: Coordinates + forecast dates
+    let latitude = input::parse_latitude("6.52");
+    let longitude = input::parse_longitude("3.38");
+
+    match (latitude, longitude) {
+        (Ok(latitude), Ok(longitude)) =&gt; {
+            run_lookup(
+                &amp;mut state,
+                WeatherQueryRequest {
+                    location: LocationQuery::Coordinates {
+                        latitude,
+                        longitude,
+                    },
+                    start_date: String::from("2026-10-21"),
+                    end_date: String::from("2026-10-22"),
+                },
+            );
+        }
+        (Err(error), _) | (_, Err(error)) =&gt; {
+            state.status = error;
+        }
+    }
+    println!("{}", view::render_state(&amp;state));
+
+    // Route 2: CityState + archive (past) dates
+    run_lookup(
+        &amp;mut state,
+        WeatherQueryRequest {
+            location: LocationQuery::CityState {
+                city: String::from("Lagos"),
+                state: String::from("Lagos"),
+            },
+            start_date: String::from("2026-10-10"),
+            end_date: String::from("2026-10-12"),
+        },
+    );
+    println!("{}", view::render_state(&amp;state));
 }</code></pre>
-      <p>Run <code>cargo run --bin lesson_08</code>. First it prints the empty-state message; then it prints the date and temperature. The helper borrows the record as <code>&amp;WeatherDayRecord</code>, so it can read the data without taking ownership of it. A desktop GUI draws widgets instead of printing lines, but it still chooses what to show from the current state.</p>
+      <p>Save both files and run <code>cargo run</code>. First it renders the empty state (<code>No weather result yet.</code>), then the two <code>forecast</code> rows from Route 1, then the two <code>archive</code> rows from Route 2 — with missing rain shown cleanly as <code>N/A</code>.</p>
+      <div class="callout"><strong>Zero compiler warnings!</strong> Because <code>view::render_state</code> reads <code>input_location</code> and every field on <code>WeatherQueryResult</code> and <code>WeatherDayRecord</code>, all three remaining <code>dead_code</code> warnings disappear.</div>
+    </section>
+
+    <section class="tech-card card-pad">
+      <h2>What changed in the two files, and why?</h2>
+      <p>Think of a buka menu whiteboard: whenever the pots in the kitchen change, you read the current state and write a fresh board from top to bottom instead of patching individual letters.</p>
+
+      <h3>1. <code>src/view.rs</code>: read-only rendering from <code>&amp;AppState</code></h3>
+      <ol>
+        <li><code>format_opt</code> turns <code>Some(31.5)</code> into <code>"31.5 C"</code> and <code>None</code> into <code>"N/A"</code> so missing measurements never masquerade as zero.</li>
+        <li><code>render_day</code> borrows one <code>&amp;WeatherDayRecord</code> and formats a single readable summary row.</li>
+        <li><code>render_result</code> takes <code>Option&lt;&amp;WeatherQueryResult&gt;</code>, showing the empty-state message for <code>None</code> or looping through <code>&amp;res.days</code> for <code>Some</code>.</li>
+        <li><code>render_state</code> uses <code>state.latest_result.as_ref()</code> to peek inside the <code>Option</code> without taking ownership out of <code>AppState</code>.</li>
+      </ol>
+
+      <h3>2. <code>src/main.rs</code>: render after every state transition</h3>
+      <p><code>main</code> now calls <code>view::render_state(&amp;state)</code> right after startup and after each <code>run_lookup</code>, proving that one pure render function handles empty, forecast, and archive states consistently.</p>
     </section>
 
     <section class="tech-card card-pad">
