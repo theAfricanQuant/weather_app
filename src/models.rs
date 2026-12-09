@@ -1,3 +1,4 @@
+
 #[derive(Debug)]
 pub enum LocationQuery {
     CityState { city: String, state: String },
@@ -12,7 +13,17 @@ pub struct WeatherQueryRequest {
 }
 
 #[derive(Debug)]
+pub struct WeatherDayRecord {
+    pub date: String,
+    pub high_c: Option<f64>,
+    pub low_c: Option<f64>,
+    pub rain_mm: Option<f64>,
+    pub description: String,
+    pub source: String,
+}
+
+#[derive(Debug)]
 pub struct WeatherQueryResult {
     pub location: String,
-    pub temperature_c: Option<f64>,
+    pub days: Vec<WeatherDayRecord>,
 }
